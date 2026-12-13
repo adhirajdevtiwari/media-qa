@@ -184,6 +184,15 @@ class AudioCli(unittest.TestCase):
         self.assertLess(abs(self.lufs(out) + 16), 1.0)
         self.assertEqual(tool("audio-loudness", "check", out, "--lufs", "-16", "--tolerance", "1").returncode, 0)
 
+    def test_file_without_audio_is_named(self):
+        video = TMP / "silentvideo.mp4"
+        ff("-f", "lavfi", "-i", "color=c=gray:s=64x64:r=10:d=1", "-pix_fmt", "yuv420p", video)
+        for cmd in (("measure", video), ("check", video)):
+            r = tool("audio-loudness", *cmd)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("silentvideo.mp4 has no audio stream", r.stderr)
+            self.assertNotIn("does not contain any stream", r.stderr)
+
     def test_negative_tolerance_is_usage_error(self):
         r = tool("audio-loudness", "check", self.loud, "--tolerance", "-1")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
