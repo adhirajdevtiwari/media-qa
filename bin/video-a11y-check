@@ -53,18 +53,19 @@ def check_captions(video, info, a):
     out["source"] = source
     problems = []
     if not cues:
-        problems.append("speech found but no captions (no file and no embedded stream)")
+        problems.append("speech found but no cues in %s" % source if source else "speech found but no captions (no file and no embedded stream)")
     else:
         spans = mqa.merge(cues)
         total_speech = sum(e - s for s, e in speech)
         covered = mqa.overlap(mqa.merge(speech), spans)
-        out["coverage"] = round(covered / total_speech, 3)
+        coverage = covered / total_speech
+        out["coverage"] = round(coverage, 3)
         if cues[0][0] > speech[0][0] + a.lead:
             problems.append("first cue starts %.1fs after speech starts" % (cues[0][0] - speech[0][0]))
         if max(e for _, e in cues) < speech[-1][1] - a.lead:
             problems.append("last cue ends %.1fs before speech ends" % (speech[-1][1] - max(e for _, e in cues)))
-        if out["coverage"] < a.min_coverage:
-            problems.append("cues cover %.0f%% of speech, below %.0f%%" % (out["coverage"] * 100, a.min_coverage * 100))
+        if coverage < a.min_coverage:
+            problems.append("cues cover %.0f%% of speech, below %.0f%%" % (coverage * 100, a.min_coverage * 100))
     out.update(passed=not problems, problems=problems)
     return out
 
@@ -101,19 +102,30 @@ def fraction(text):
     return v
 
 
+def lead_seconds(value):
+    """--lead is a tolerance in seconds: a negative value is nonsense and would
+    invert the caption timing checks, so reject it as bad input."""
+    seconds = float(value)
+    if seconds < 0:
+        raise argparse.ArgumentTypeError("lead must not be negative")
+    return seconds
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="video-a11y-check", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("video")
     ap.add_argument("--captions")
     ap.add_argument("--speech")
     ap.add_argument("--min-coverage", type=fraction, default=0.7)
-    ap.add_argument("--lead", type=float, default=1.0)
+    ap.add_argument("--lead", type=lead_seconds, default=1.0)
     ap.add_argument("--fps", type=int, default=30)
     ap.add_argument("--grid", default="32x18")
     ap.add_argument("--skip-captions", action="store_true")
     ap.add_argument("--skip-flash", action="store_true")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.skip_captions and a.skip_flash:
+        ap.error("--skip-captions and --skip-flash together leave nothing to check")
     mqa.need("ffmpeg")
     info = mqa.probe(a.video)
     results = []
