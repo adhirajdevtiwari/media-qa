@@ -146,6 +146,11 @@ class VideoCli(unittest.TestCase):
         r = tool("video-a11y-check", self.steady, "--skip-flash", "--json")
         self.assertIn("no speech", json.loads(r.stdout)["checks"][0]["note"])
 
+    def test_min_coverage_must_be_a_fraction(self):
+        for bad in ("70", "-0.1", "abc"):
+            r = tool("video-a11y-check", self.speech, "--min-coverage", bad, "--skip-flash")
+            self.assertEqual(r.returncode, 2, bad + r.stdout + r.stderr)
+
     def test_skipping_every_check_is_usage_error(self):
         r = tool("video-a11y-check", self.steady, "--skip-captions", "--skip-flash")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
