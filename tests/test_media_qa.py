@@ -36,6 +36,18 @@ class Cues(unittest.TestCase):
         self.assertEqual(mqa.overlap([(0, 4)], [(1, 2), (3, 6)]), 2.0)
 
 
+class CliValidation(unittest.TestCase):
+    def test_negative_lead_is_rejected(self):
+        # A negative lead is nonsense: with --lead -1 the caption timing checks
+        # are inverted and a cue that starts 0.1s after speech is reported as
+        # "first cue starts 0.1s after speech starts". It must be rejected as
+        # bad input, not silently accepted. The option is validated before the
+        # media is read, so a missing file is never opened here.
+        r = tool("video-a11y-check", "whatever.mp4", "--lead", "-1")
+        self.assertIn("lead", r.stderr.lower(), r.stdout + r.stderr)
+        self.assertNotIn("cannot read", r.stderr.lower(), r.stdout + r.stderr)
+
+
 class FlashLogic(unittest.TestCase):
     def run_series(self, values, fps=30, blocks=4, hot_blocks=4, **kw):
         det = FlashDetector(blocks, **kw)
@@ -110,15 +122,43 @@ class VideoCli(unittest.TestCase):
         r = tool("video-a11y-check", self.speech, "--captions", srt, "--skip-flash")
         self.assertEqual(r.returncode, 1); self.assertIn("first cue", r.stdout)
 
+    def test_captions_file_without_cues_is_named(self):
+        srt = TMP / "nocues.srt"
+        srt.write_text("this file has no timing lines\n")
+        r = tool("video-a11y-check", self.speech, "--captions", srt, "--skip-flash")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("no cues in %s" % srt, r.stdout)
+        self.assertNotIn("no file", r.stdout)
+
     def test_sibling_srt_is_found(self):
         d = TMP / "sib"; d.mkdir(exist_ok=True)
         v = d / "clip.mp4"; shutil.copy(self.speech, v)
         (d / "clip.srt").write_text("1\n00:00:00,000 --> 00:00:02,100\nWords\n")
         self.assertEqual(tool("video-a11y-check", v, "--skip-flash").returncode, 0)
 
+    def test_coverage_just_below_threshold_fails(self):
+        # Two cues covering (3.498 + 3.498) = 6.996 s of 10 s of speech: 69.96 % coverage,
+        # which is below the default 70 % minimum. It must fail even though the rounded
+        # 3-decimal value rounds up to 0.7.
+        srt = TMP / "coverage.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:03,498\nOne\n\n2\n00:00:06,502 --> 00:00:10,000\nTwo\n")
+        r = tool("video-a11y-check", self.speech, "--speech", "0:10", "--captions", srt, "--skip-flash", "--json")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("below 70%", r.stdout)
+
     def test_silent_video_needs_no_captions(self):
         r = tool("video-a11y-check", self.steady, "--skip-flash", "--json")
         self.assertIn("no speech", json.loads(r.stdout)["checks"][0]["note"])
+
+    def test_min_coverage_must_be_a_fraction(self):
+        for bad in ("70", "-0.1", "abc"):
+            r = tool("video-a11y-check", self.speech, "--min-coverage", bad, "--skip-flash")
+            self.assertEqual(r.returncode, 2, bad + r.stdout + r.stderr)
+
+    def test_skipping_every_check_is_usage_error(self):
+        r = tool("video-a11y-check", self.steady, "--skip-captions", "--skip-flash")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "")
 
     def test_unreadable_file_is_error_exit(self):
         bad = TMP / "bad.mp4"; bad.write_text("not a video")
@@ -150,6 +190,20 @@ class AudioCli(unittest.TestCase):
         self.assertLess(abs(self.lufs(out) + 16), 1.0)
         self.assertEqual(tool("audio-loudness", "check", out, "--lufs", "-16", "--tolerance", "1").returncode, 0)
 
+    def test_file_without_audio_is_named(self):
+        video = TMP / "silentvideo.mp4"
+        ff("-f", "lavfi", "-i", "color=c=gray:s=64x64:r=10:d=1", "-pix_fmt", "yuv420p", video)
+        for cmd in (("measure", video), ("check", video)):
+            r = tool("audio-loudness", *cmd)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("silentvideo.mp4 has no audio stream", r.stderr)
+            self.assertNotIn("does not contain any stream", r.stderr)
+
+    def test_negative_tolerance_is_usage_error(self):
+        r = tool("audio-loudness", "check", self.loud, "--tolerance", "-1")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "")
+
     def test_true_peak_limit_is_reported(self):
         r = tool("audio-loudness", "check", self.loud, "--lufs", "-9", "--tolerance", "20", "--max-true-peak", "-40")
         self.assertEqual(r.returncode, 1); self.assertIn("true peak", r.stdout)
@@ -180,6 +234,21 @@ class AudioCli(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("silent (no measurable loudness)", r.stdout)
         self.assertNotIn("-inf", r.stdout)
+    def rate(self, path):
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate", "-of", "csv=p=0", str(path)],
+                           capture_output=True, text=True)
+        return int(r.stdout.strip())
+
+    def test_normalize_keeps_sample_rate(self):
+        out = TMP / "rate.wav"
+        self.assertEqual(tool("audio-loudness", "normalize", self.quiet, out).returncode, 0)
+        self.assertEqual(self.rate(self.quiet), 48000)
+        self.assertEqual(self.rate(out), 48000)
+
+    def test_mix_keeps_voice_sample_rate(self):
+        out = TMP / "mixrate.wav"
+        self.assertEqual(tool("audio-loudness", "mix", self.loud, self.quiet, out).returncode, 0)
+        self.assertEqual(self.rate(out), 48000)
 
     def test_mix_ducks_and_normalizes(self):
         out = TMP / "mix.wav"
