@@ -190,7 +190,7 @@ class AudioCli(unittest.TestCase):
         for cmd in (("measure", video), ("check", video)):
             r = tool("audio-loudness", *cmd)
             self.assertNotEqual(r.returncode, 0)
-            self.assertIn("has no audio stream", r.stderr)
+            self.assertIn("silentvideo.mp4 has no audio stream", r.stderr)
             self.assertNotIn("does not contain any stream", r.stderr)
 
     def test_negative_tolerance_is_usage_error(self):
