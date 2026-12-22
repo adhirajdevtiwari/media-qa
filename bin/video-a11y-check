@@ -101,7 +101,6 @@ def fraction(text):
     return v
 
 
-
 def speech_range(text):
     """--speech START:END in seconds, with 0 <= START < END."""
     try:
